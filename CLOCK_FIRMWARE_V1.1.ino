@@ -40,6 +40,8 @@ const char * udpAddress = "255.255.255.255";      //UDP broadcast for discover a
 const int udpPort = 30303;                        //Port for UDP broadcast
 WiFiUDP udp;                                      //create UDP instance
 struct tm timeinfo;                               //Timeinfo will hold all current time data
+portMUX_TYPE timeMux = portMUX_INITIALIZER_UNLOCKED;
+struct tm displayTime;                            //Only the LED task reads and writes this snapshot.
 String NTPstring = "time.google.com";             //Webaddress for timeserver
 String NTPstringbackup;                           //backup string for when NTP server is reset
 float gmtOffset_hour = 0;                         //Greenwich Mean Time offset (in hours)
@@ -324,9 +326,14 @@ void codeForLEDtask( void * parameter){
         }
         
         while((state == 2) && currentAnimationState == animationState){
+          TickType_t frameStart = xTaskGetTickCount();
+          SnapshotDisplayTime();
           animations.UpdateAnimations();
           BlendArrays();
           strip.Show();
+          // The RMT driver waits for transmission but does not add a latch interval.
+          delayMicroseconds(350);
+          vTaskDelayUntil(&frameStart, pdMS_TO_TICKS(10));
         }
         break;
     }
@@ -380,6 +387,7 @@ void CheckAlarm(void){
 void AnimSwitch(void){
   animations.StopAll();
   ClearArrays();
+  SnapshotDisplayTime();
   ProcessTime();
 }
 //-------------------------------------------------------------------------------
@@ -1131,23 +1139,23 @@ void loop(){
     if(millis() > checkTime_now + checkPeriod){
       checkTime_now = millis();
       
-      CheckLocalTime();
-      CheckAlarm();
-      CheckAutoDim();
-      
-      if((timeinfo.tm_min % 5 == 0) && (timeinfo.tm_sec == 0)){
-        SyncWithServer();
-        DEBUG_PRINTLN("Time has been synced with server!");
-      }  
+      if(CheckLocalTime()){
+        CheckAlarm();
+        CheckAutoDim();
+        if((timeinfo.tm_min % 5 == 0) && (timeinfo.tm_sec == 0)){
+          SyncWithServer();
+        }
+      }
     }
   }
   else{
     if(millis() > checkTime_now + checkPeriod){
       checkTime_now = millis();
       
-      CheckLocalTime();
-      CheckAlarm();
-      CheckAutoDim();  
+      if(CheckLocalTime()){
+        CheckAlarm();
+        CheckAutoDim();
+      }
 
       if (reconnectCounter > RECONINTERVAL){
         reconnectCounter = 0;
@@ -1216,15 +1224,23 @@ void RestartDevice(){
     ESP.restart();
 }
 //-------------------------------------------------------------------------------
-void CheckLocalTime(){
-  if(!getLocalTime(&timeinfo)){
-    DEBUG_PRINTLN("Failed to obtain time...");
-    SyncWithServer();
-    return;
+bool CheckLocalTime(){
+  struct tm updatedTime = {};
+  // Leave SNTP running so its built-in retries can complete.
+  if(!getLocalTime(&updatedTime, 50)){
+    return false;
+  }
+  bool firstSync = timeinfo.tm_year == 0;
+  portENTER_CRITICAL(&timeMux);
+  timeinfo = updatedTime;
+  portEXIT_CRITICAL(&timeMux);
+  if(firstSync){
+    Serial.printf("[Time] Synchronized %02d:%02d:%02d\n", updatedTime.tm_hour, updatedTime.tm_min, updatedTime.tm_sec);
   }
   #ifdef DEBUG
     Serial.println(&timeinfo, "%A, %B %d %Y %H:%M:%S");
   #endif
+  return true;
 }
 //-------------------------------------------------------------------------------
 /*  
@@ -1232,8 +1248,9 @@ void CheckLocalTime(){
  */
 //-------------------------------------------------------------------------------
 void SyncWithServer(void){
-  char ntpServer[NTPstring.length()+1];
-  NTPstring.toCharArray(ntpServer, NTPstring.length()+1);
+  // SNTP retains the server pointer after configTime returns.
+  static char ntpServer[256];
+  NTPstring.toCharArray(ntpServer, sizeof(ntpServer));
 
   long gmtOffset_sec = gmtOffset_hour * 3600; 
   long daylightOffset_sec = daylightOffset_hour * 3600; 
@@ -1693,14 +1710,20 @@ RgbColor AddColors(RgbColor color1, RgbColor color2){
 }
 //-------------------------------------------------------------------------------
 /*  
- *  ProcessTime will make sure that the correct time is in the global time vars when called.
+ *  Keep all LED callbacks in a frame on the same completed time reading.
  */
 //-------------------------------------------------------------------------------
+void SnapshotDisplayTime(void){
+  portENTER_CRITICAL(&timeMux);
+  displayTime = timeinfo;
+  portEXIT_CRITICAL(&timeMux);
+}
+
 void ProcessTime(void ){
 
   hourCalc = HourCalc();
-  minCalc = timeinfo.tm_min;
-  secCalc = timeinfo.tm_sec;
+  minCalc = displayTime.tm_min;
+  secCalc = displayTime.tm_sec;
   
 }
 //-------------------------------------------------------------------------------
@@ -1712,9 +1735,9 @@ int HourCalc(void ){
   int hourTemp;
   int minTemp;
   
-  hourTemp = timeinfo.tm_hour;
+  hourTemp = displayTime.tm_hour;
   hourDirectCalc = hourTemp;
-  minTemp = timeinfo.tm_min;
+  minTemp = displayTime.tm_min;
 
   if (hourTemp < 12){
     hourTemp  = hourTemp * 5;
@@ -2114,7 +2137,7 @@ void MinuteHand8(const AnimationParam& param){
 }
 //-------------------------------------------------------------------------------
 void SecondHand0(const AnimationParam& param){
-  animationArray3[timeinfo.tm_sec] = secondHandColor;
+  animationArray3[displayTime.tm_sec] = secondHandColor;
 
   if (param.state == AnimationState_Completed)
     {
@@ -2128,7 +2151,7 @@ void SecondHand1(const AnimationParam& param){
     animationArray3[i] = RgbColor (0,0,0);
   }
   
-  animationArray3[timeinfo.tm_sec] = secondHandColor;
+  animationArray3[displayTime.tm_sec] = secondHandColor;
   
   if (param.state == AnimationState_Completed)
   {
@@ -2199,7 +2222,7 @@ void SecondHand5(const AnimationParam& param){
     animationArray3[i] = RgbColor (0,0,0);
   }
 
-  for (int j=(timeinfo.tm_sec); j < (PixelCount); j++){
+  for (int j=(displayTime.tm_sec); j < (PixelCount); j++){
     animationArray3[j] = secondHandColor;
   }
   
