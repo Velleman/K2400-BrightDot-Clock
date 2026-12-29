@@ -50,7 +50,23 @@ const char HTML2[] PROGMEM = R"K2400(<!doctype html><html><head><meta name="appl
 #section1 select,#section1 button,#section1 input{font:inherit;cursor:pointer}
 #mode{max-width:62%;padding:8px;border:1px solid #aaa;border-radius:8px;background:white;color:inherit}
 #brightness{width:100%;accent-color:#006e69;margin:12px 0}
-#section1 input[type=color]{width:76px;height:38px;padding:2px;border:1px solid #bbb;background:white;border-radius:7px}
+#section1 summary{cursor:pointer;list-style:none}
+#section1 summary::-webkit-details-marker{display:none}
+.picker>summary::after{content:'+';color:#006e69;font-size:20px}
+.picker[open]>summary::after{content:'\2212'}
+.picker .chip{margin-left:auto;width:54px;height:28px;border:1px solid #aaa;border-radius:6px}
+.picker .colorName{font-size:14px;overflow-wrap:anywhere;text-align:right}
+.palette{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;padding:12px 0}
+#section1 .palette button{min-width:0;border-radius:8px;border:1px solid #aaa;background:var(--color);position:relative}
+#section1 .palette button[aria-pressed=true]{outline:2px solid #006e69;outline-offset:1px}
+.palette button[aria-pressed=true]::after{content:'\2713';display:inline-block;background:white;color:#222;border-radius:50%;width:22px;line-height:22px}
+.picker .fine{padding:4px 0 14px}
+.picker .fine summary{color:#006e69;padding:8px 0;list-style:inside disclosure-closed}
+.picker .fine[open] summary{list-style-type:disclosure-open}
+.fine label{display:grid;grid-template-columns:54px 1fr 32px;align-items:center;min-height:42px;gap:8px}
+.fine input{width:100%;min-width:0}
+.fine output{text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:360px){.palette{grid-template-columns:repeat(4,1fr)}.picker .chip{width:28px}}
 #section1 button{border:0;border-radius:22px;background:#eee;color:#444;min-height:42px;min-width:68px}
 #section1 .actions{display:flex;gap:8px;margin-top:20px}
 #section1 .actions button{flex:1}
@@ -63,6 +79,93 @@ const char HTML2[] PROGMEM = R"K2400(<!doctype html><html><head><meta name="appl
 const el = id => document.getElementById(id);
 const colors = ['hour','minute','second','pend','min','quarter'];
 const channels = ['Red','Green','Blue'];
+const presets = {
+  Red:'ff0000', Orange:'ff8000', Yellow:'ffff00', Green:'00ff00', Cyan:'00ffff', Blue:'0000ff',
+  Purple:'8000ff', Magenta:'ff00ff', Pink:'ff4080', White:'ffffff', 'Dim white':'404040', 'Black (off)':'000000'
+};
+// Exact CSS matches, with clock palette labels taking priority.
+const colorNames = {
+  '#000000':'Black',   '#000080':'Navy',   '#00008b':'Dark Blue',   '#0000cd':'Medium Blue',
+  '#0000ff':'Blue',   '#006400':'Dark Green',   '#008000':'Green',   '#008080':'Teal',
+  '#008b8b':'Dark Cyan',   '#00bfff':'Deep Sky Blue',   '#00ced1':'Dark Turquoise',   '#00fa9a':'Medium Spring Green',
+  '#00ff00':'Lime',   '#00ff7f':'Spring Green',   '#00ffff':'Cyan',   '#191970':'Midnight Blue',
+  '#1e90ff':'Dodger Blue',   '#20b2aa':'Light Sea Green',   '#228b22':'Forest Green',   '#2e8b57':'Sea Green',
+  '#2f4f4f':'Dark Slate Gray',   '#32cd32':'Lime Green',   '#3cb371':'Medium Seagreen',   '#40e0d0':'Turquoise',
+  '#4169e1':'Royal Blue',   '#4682b4':'Steel Blue',   '#483d8b':'Dark Slate Blue',   '#48d1cc':'Medium Turquoise',
+  '#4b0082':'Indigo',   '#556b2f':'Dark Olive Green',   '#5f9ea0':'Cadet Blue',   '#6495ed':'Cornflower Blue',
+  '#663399':'Rebecca Purple',   '#66cdaa':'Medium Aquamarine',   '#696969':'Dim Gray',   '#6a5acd':'Slate Blue',
+  '#6b8e23':'Olive Drab',   '#708090':'Slate Gray',   '#778899':'Light Slate Gray',   '#7b68ee':'Medium Slate Blue',
+  '#7cfc00':'Lawn Green',   '#7fff00':'Chartreuse',   '#7fffd4':'Aquamarine',   '#800000':'Maroon',
+  '#800080':'Purple',   '#808000':'Olive',   '#808080':'Gray',   '#87ceeb':'Sky Blue',
+  '#87cefa':'Light Sky Blue',   '#8a2be2':'Blue Violet',   '#8b0000':'Dark Red',   '#8b008b':'Dark Magenta',
+  '#8b4513':'Saddle Brown',   '#8fbc8f':'Dark Sea Green',   '#90ee90':'Light Green',   '#9370db':'Medium Purple',
+  '#9400d3':'Dark Violet',   '#98fb98':'Pale Green',   '#9932cc':'Dark Orchid',   '#9acd32':'Yellow Green',
+  '#a0522d':'Sienna',   '#a52a2a':'Brown',   '#a9a9a9':'Dark Gray',   '#add8e6':'Light Blue',
+  '#adff2f':'Green Yellow',   '#afeeee':'Pale Turquoise',   '#b0c4de':'Light Steel Blue',   '#b0e0e6':'Powder Blue',
+  '#b22222':'Firebrick',   '#b8860b':'Dark Goldenrod',   '#ba55d3':'Medium Orchid',   '#bc8f8f':'Rosy Brown',
+  '#bdb76b':'Dark Khaki',   '#c0c0c0':'Silver',   '#c71585':'Medium Violet Red',   '#cd5c5c':'Indian Red',
+  '#cd853f':'Peru',   '#d2691e':'Chocolate',   '#d2b48c':'Tan',   '#d3d3d3':'Light Gray',
+  '#d8bfd8':'Thistle',   '#da70d6':'Orchid',   '#daa520':'Goldenrod',   '#db7093':'Pale Violet Red',
+  '#dc143c':'Crimson',   '#dcdcdc':'Gainsboro',   '#dda0dd':'Plum',   '#deb887':'Burly Wood',
+  '#e0ffff':'Light Cyan',   '#e6e6fa':'Lavender',   '#e9967a':'Dark Salmon',   '#ee82ee':'Violet',
+  '#eee8aa':'Pale Goldenrod',   '#f08080':'Light Coral',   '#f0e68c':'Khaki',   '#f0f8ff':'Alice Blue',
+  '#f0fff0':'Honeydew',   '#f0ffff':'Azure',   '#f4a460':'Sandy Brown',   '#f5deb3':'Wheat',
+  '#f5f5dc':'Beige',   '#f5f5f5':'White Smoke',   '#f5fffa':'Mint Cream',   '#f8f8ff':'Ghost White',
+  '#fa8072':'Salmon',   '#faebd7':'Antique White',   '#faf0e6':'Linen',   '#fafad2':'Light Goldenrod Yellow',
+  '#fdf5e6':'Old Lace',   '#ff0000':'Red',   '#ff00ff':'Magenta',   '#ff1493':'Deep Pink',
+  '#ff4500':'Orange Red',   '#ff6347':'Tomato',   '#ff69b4':'Hot Pink',   '#ff7f50':'Coral',
+  '#ff8c00':'Dark Orange',   '#ffa07a':'Light Salmon',   '#ffa500':'Orange',   '#ffb6c1':'Light Pink',
+  '#ffc0cb':'Pink',   '#ffd700':'Gold',   '#ffdab9':'Peach Puff',   '#ffdead':'Navajo White',
+  '#ffe4b5':'Moccasin',   '#ffe4c4':'Bisque',   '#ffe4e1':'Misty Rose',   '#ffebcd':'Blanched Almond',
+  '#ffefd5':'Papaya Whip',   '#fff0f5':'Lavender Blush',   '#fff5ee':'Sea Shell',   '#fff8dc':'Cornsilk',
+  '#fffacd':'Lemon Chiffon',   '#fffaf0':'Floral White',   '#fffafa':'Snow',   '#ffff00':'Yellow',
+  '#ffffe0':'Light Yellow',   '#fffff0':'Ivory',   '#ffffff':'White'
+};
+for (const [label,rgb] of Object.entries(presets)) colorNames['#'+rgb]=label;
+function showColor(key,hex) {
+  const picker=el(key+'Picker');
+  el(key+'Color').value=hex;
+  picker.querySelector('.chip').style.backgroundColor=hex;
+  const name=picker.querySelector('.colorName');
+  name.textContent=colorNames[hex] || hex.toUpperCase();
+  name.title=hex.toUpperCase();
+  for (const swatch of picker.querySelectorAll('button'))
+    swatch.setAttribute('aria-pressed',String(swatch.value===hex));
+  channels.forEach((channel,i)=>{
+    const slider=el(key+channel);
+    slider.value=parseInt(hex.slice(1+2*i,3+2*i),16);
+    slider.nextElementSibling.value=slider.value;
+  });
+}
+function setupPicker(key,update) {
+  const picker=el(key+'Picker');
+  const name=picker.textContent.trim();
+  picker.innerHTML='<summary class="row">'+name+'<span class="chip"></span><span class="colorName"></span></summary>'+
+    '<input type="hidden" id="'+key+'Color"><div class="palette"></div>'+
+    '<details class="fine"><summary>Custom RGB</summary></details>';
+  for (const [label,rgb] of Object.entries(presets)) {
+    const button=document.createElement('button');
+    button.type='button';
+    button.title=label;
+    button.setAttribute('aria-label',name+' - '+label);
+    button.value='#'+rgb;
+    button.style.setProperty('--color',button.value);
+    button.onclick=()=>{showColor(key,button.value);update();};
+    picker.querySelector('.palette').append(button);
+  }
+  for (const channel of channels) {
+    const label=document.createElement('label');
+    label.innerHTML=channel+'<input type="range" min="0" max="255" id="'+key+channel+'"><output></output>';
+    const slider=label.querySelector('input');
+    slider.style.accentColor=channel==='Green'?'#008438':channel;
+    slider.oninput=()=>showColor(key,'#'+channels.map(c=>Number(el(key+c).value).toString(16).padStart(2,'0')).join(''));
+    picker.querySelector('.fine').append(label);
+  }
+  picker.ontoggle=()=>{
+    if (picker.open) for (const other of colors)
+      if (other!==key) el(other+'Picker').open=false;
+  };
+}
 async function post(route, fields = {}) {
   const response = await fetch('/'+route, {method:'POST',body:new URLSearchParams(fields)});
   if (!response.ok) throw Error(response.status);
@@ -106,7 +209,7 @@ function render(data) {
   el('mode').value=data.mode;
   invertState(Boolean(Number(data.invert)));
   for (const key of colors)
-    el(key+'Color').value='#'+channels.map(c=>Number(data[key+c]).toString(16).padStart(2,'0')).join('');
+    showColor(key,'#'+channels.map(c=>Number(data[key+c]).toString(16).padStart(2,'0')).join(''));
 }
 let queue=Promise.resolve(), pending=0;
 function request(route='data', fields={}, message='') {
@@ -132,6 +235,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   });
   document.querySelector('.nav-item a').click();
   const update=()=>{el('notice').textContent='';request('data',readControls());};
+  colors.forEach(key=>setupPicker(key,update));
   el('brightness').oninput=showBrightness;
   el('controls').onchange=update;
   el('invert').onclick=()=>{invertState(el('invert').getAttribute('aria-pressed')!=='true');update();};
@@ -170,12 +274,12 @@ function globalreset(){submitSettings("globalreset", function(data, status){if(s
 <option value="7">7 - Sweep from twelve</option>
 <option value="8">8 - Orbit</option>
 </select></label>
-<label class="row">Hour hand<input type="color" id="hourColor"></label>
-<label class="row">Minute hand<input type="color" id="minuteColor"></label>
-<label class="row">Second hand<input type="color" id="secondColor"></label>
-<label class="row">Pendulum<input type="color" id="pendColor"></label>
-<label class="row">5-minute marks<input type="color" id="minColor"></label>
-<label class="row">15-minute marks<input type="color" id="quarterColor"></label>
+<details class="picker" id="hourPicker">Hour hand</details>
+<details class="picker" id="minutePicker">Minute hand</details>
+<details class="picker" id="secondPicker">Second hand</details>
+<details class="picker" id="pendPicker">Pendulum</details>
+<details class="picker" id="minPicker">5-minute marks</details>
+<details class="picker" id="quarterPicker">15-minute marks</details>
 
 <div class="row"><span id="invertLabel">Invert colors</span><button type="button" id="invert" aria-labelledby="invertLabel" aria-pressed="false">Off</button></div>
 <div class="actions"><button id="save">Save</button><button id="load">Load</button><button id="reset">Reset</button></div>
