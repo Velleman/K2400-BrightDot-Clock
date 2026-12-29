@@ -518,7 +518,8 @@ void WLANInit(void){
       delay(500);
 
       DEBUG_PRINTLN("Acting as AP...");
-      WiFi.softAP(ssidown, passwordown, 13, 0, 4);
+      // Use channel 6 so US devices that don't support channel 13 can find the setup network.
+      WiFi.softAP(ssidown, passwordown, 6, 0, 4);
 
       delay(500);
       
