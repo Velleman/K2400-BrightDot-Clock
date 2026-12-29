@@ -40,10 +40,68 @@ const char * udpAddress = "255.255.255.255";      //UDP broadcast for discover a
 const int udpPort = 30303;                        //Port for UDP broadcast
 WiFiUDP udp;                                      //create UDP instance
 struct tm timeinfo;                               //Timeinfo will hold all current time data
+// Persist the location, not today's UTC offset. The ESP32 applies these
+// recurring POSIX rules even when the browser is closed or Wi-Fi is down.
+struct ClockZone {
+  const char *location;
+  const char *rule;
+};
+const ClockZone clockZones[] = {
+  {"UTC", "UTC0"},
+  {"America/New_York", "EST5EDT,M3.2.0,M11.1.0"},
+  {"America/Chicago", "CST6CDT,M3.2.0,M11.1.0"},
+  {"America/Denver", "MST7MDT,M3.2.0,M11.1.0"},
+  {"America/Phoenix", "MST7"},
+  {"America/Los_Angeles", "PST8PDT,M3.2.0,M11.1.0"},
+  {"America/Anchorage", "AKST9AKDT,M3.2.0,M11.1.0"},
+  {"Pacific/Honolulu", "HST10"},
+  {"America/Toronto", "EST5EDT,M3.2.0,M11.1.0"},
+  {"America/Edmonton", "MST7MDT,M3.2.0,M11.1.0"},
+  {"America/Winnipeg", "CST6CDT,M3.2.0,M11.1.0"},
+  {"America/Halifax", "AST4ADT,M3.2.0,M11.1.0"},
+  {"America/St_Johns", "NST3:30NDT,M3.2.0,M11.1.0"},
+  {"America/Mexico_City", "CST6"},
+  {"America/Sao_Paulo", "BRT3"},
+  {"Europe/London", "GMT0BST,M3.5.0/1,M10.5.0"},
+  {"Europe/Lisbon", "WET0WEST,M3.5.0/1,M10.5.0"},
+  {"Europe/Brussels", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Amsterdam", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Berlin", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Paris", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Madrid", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Rome", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Stockholm", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Warsaw", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Zurich", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Vienna", "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Europe/Athens", "EET-2EEST,M3.5.0/3,M10.5.0/4"},
+  {"Europe/Helsinki", "EET-2EEST,M3.5.0/3,M10.5.0/4"},
+  {"Africa/Johannesburg", "SAST-2"},
+  {"Asia/Dubai", "GST-4"},
+  {"Asia/Kolkata", "IST-5:30"},
+  {"Asia/Shanghai", "CST-8"},
+  {"Asia/Singapore", "SGT-8"},
+  {"Asia/Tokyo", "JST-9"},
+  {"Australia/Perth", "AWST-8"},
+  {"Australia/Adelaide", "ACST-9:30ACDT,M10.1.0,M4.1.0/3"},
+  {"Australia/Brisbane", "AEST-10"},
+  {"Australia/Melbourne", "AEST-10AEDT,M10.1.0,M4.1.0/3"},
+  {"Australia/Sydney", "AEST-10AEDT,M10.1.0,M4.1.0/3"},
+  {"Pacific/Auckland", "NZST-12NZDT,M9.5.0,M4.1.0/3"}
+};
+const ClockZone *selectedZone = nullptr; // No selection keeps legacy GMT/DST settings.
+
+const ClockZone *findClockZone(const String &location){
+  for(const auto &zone : clockZones){
+    if(location == zone.location) return &zone;
+  }
+  return nullptr;
+}
+
 String NTPstring = "time.google.com";             //Webaddress for timeserver
 String NTPstringbackup;                           //backup string for when NTP server is reset
 float gmtOffset_hour = 0;                         //Greenwich Mean Time offset (in hours)
-float daylightOffset_hour = 0;                    //Daylight Saving Time offset (in seconds)
+float daylightOffset_hour = 0;                    //Daylight Saving Time offset (in hours)
 //-------------------------------------------------------------------------------
 const uint16_t PixelCount = 60;                   //Number of pixels/LEDS in the clock
 const uint8_t PixelPin = 2;                       //Physical data pin to which the LED strip is connected
@@ -72,7 +130,6 @@ bool validation = false;                          //bool that will be false when
 int secCalc = 0;                                  //0-59 global second data gets updated every second
 int minCalc = 0;                                  //0-59 global minutes data gets updated every second
 int hourCalc = 0;                                 //0-59 global hour data gets updated every second (to show intermediate hour position)
-int hourDirectCalc = 0;                           //0-23 global hour data gets updated every second
 
 bool WLANOn = false;                              //Are WIFI preferences stored or not?
 String SSIDstring;                                //SSID string of network the clock will try to connect with. Max. length 32 char
@@ -343,7 +400,7 @@ void CheckAutoDim(void){
 
  if(dimOn)
   {
-    if((hourDirectCalc > hourStartDim) || (hourDirectCalc < hourStopDim)){
+    if((timeinfo.tm_hour > hourStartDim) || (timeinfo.tm_hour < hourStopDim)){
       dimBrightness = valueDim;
     }
     else{
@@ -362,7 +419,12 @@ void CheckAutoDim(void){
 void CheckAlarm(void){  
   if(alarmOn)
   {
-    if((hourDirectCalc == hourAlarm) && (minCalc == minAlarm) && (secCalc == 0)){
+    // A skipped minute never occurs. Fire only once if a fall-back repeats it.
+    static long lastAlarm = -1;
+    long minute = ((timeinfo.tm_year * 366L + timeinfo.tm_yday) * 24 + timeinfo.tm_hour) * 60 + timeinfo.tm_min;
+    if(timeinfo.tm_hour == hourAlarm && timeinfo.tm_min == minAlarm &&
+       timeinfo.tm_sec == 0 && minute != lastAlarm){
+      lastAlarm = minute;
       durationAlarm = DURATIONALARM;
       animations.StartAnimation(11,1000,AlarmAnimation);
       DEBUG_PRINTLN("");
@@ -588,24 +650,31 @@ void MDNSService(String URL){
  */
 //-------------------------------------------------------------------------------
 bool ValidateNTP(AsyncWebServerRequest *request){
-  int paramsNr = request->params();
-  if(paramsNr == 3){
-    
-    AsyncWebParameter* p = request->getParam(0);
-    NTPstring = p->value();
+  if(!request->hasParam("NTP", true) || !request->hasParam("GMT", true) ||
+     !request->hasParam("DST", true)) return false;
 
-    p = request->getParam(1);
-    String NTPData = p->value();
-    gmtOffset_hour = NTPData.toFloat();
+  String serverName = request->getParam("NTP", true)->value();
+  serverName.trim();
+  if(serverName.isEmpty() || serverName.length() > 255) return false;
 
-    p = request->getParam(2);
-    NTPData = p->value();
-    daylightOffset_hour = NTPData.toFloat();
-    return true;
+  // Older clients send only the three original fields.
+  String location = request->hasParam("TZ", true) ? request->getParam("TZ", true)->value() : "";
+  const ClockZone *zone = findClockZone(location);
+  if(location.length() && !zone) return false;
+
+  float offsets[2];
+  for(int i=0; i<2; i++){
+    const String &value = request->getParam(i ? "DST" : "GMT", true)->value();
+    char *end;
+    offsets[i] = strtof(value.c_str(), &end);
+    if(end == value.c_str() || *end || !isfinite(offsets[i]) || fabs(offsets[i]) > 23) return false;
   }
-  else {
-    return false;
-  }
+
+  NTPstring = serverName;
+  gmtOffset_hour = offsets[0];
+  daylightOffset_hour = offsets[1];
+  selectedZone = zone;
+  return true;
 }
 //-------------------------------------------------------------------------------
 /*  
@@ -1102,6 +1171,11 @@ void WebServer(void){
     root["min"] = timeinfo.tm_min > 9 ? String(timeinfo.tm_min) : "0" + String(timeinfo.tm_min);
     root["sec"] = timeinfo.tm_sec > 9 ? String(timeinfo.tm_sec) : "0" + String(timeinfo.tm_sec);
     root["NTP"] = NTPstring;
+    root["TZ"] = selectedZone ? selectedZone->location : "";
+    if(request->hasParam("zones", true)){
+      JsonArray &zones = root.createNestedArray("zones");
+      for(const auto &zone : clockZones) zones.add(zone.location);
+    }
     root["GMT"] = gmtOffset_hour;
     root["DST"] = daylightOffset_hour;
     root["devicename"] = deviceName;
@@ -1232,14 +1306,20 @@ void CheckLocalTime(){
  */
 //-------------------------------------------------------------------------------
 void SyncWithServer(void){
-  char ntpServer[NTPstring.length()+1];
-  NTPstring.toCharArray(ntpServer, NTPstring.length()+1);
+  // SNTP retains the hostname pointer between requests.
+  static char ntpServer[256];
+  NTPstring.toCharArray(ntpServer, sizeof(ntpServer));
 
   long gmtOffset_sec = gmtOffset_hour * 3600; 
   long daylightOffset_sec = daylightOffset_hour * 3600; 
 
   DEBUG_PRINTLN("Attempt to sync time with server!");
-  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
+  if(selectedZone){
+    configTzTime(selectedZone->rule, ntpServer);
+  }
+  else{
+    configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
+  }
 }
 //-------------------------------------------------------------------------------
 /*  
@@ -1251,8 +1331,8 @@ void ResetNTP(void){
   preferences.clear();
   preferences.putUInt("NTPStored", 1);
   preferences.putString("NTP", NTPstringbackup);
-  preferences.putLong("GMT", 0);
-  preferences.putInt("DST", 0);
+  preferences.putFloat("GMT", 0);
+  preferences.putFloat("DST", 0);
   preferences.end();
   
   DEBUG_PRINTLN("");
@@ -1269,6 +1349,7 @@ void ResetNTP(void){
 void LoadNTP(void){
   preferences.begin("NTP", false);
   NTPstring = preferences.getString("NTP");
+  selectedZone = findClockZone(preferences.getString("TZ", ""));
   gmtOffset_hour = preferences.getFloat("GMT",0);
   daylightOffset_hour = preferences.getFloat("DST",0);
   preferences.end();
@@ -1292,6 +1373,7 @@ void SaveNTP(void){
   preferences.begin("NTP", false);
   preferences.putUInt("NTPStored", 1);
   preferences.putString("NTP", NTPstring);
+  preferences.putString("TZ", selectedZone ? selectedZone->location : "");
   preferences.putFloat("GMT", gmtOffset_hour);
   preferences.putFloat("DST", daylightOffset_hour);
   preferences.end();
@@ -1713,7 +1795,6 @@ int HourCalc(void ){
   int minTemp;
   
   hourTemp = timeinfo.tm_hour;
-  hourDirectCalc = hourTemp;
   minTemp = timeinfo.tm_min;
 
   if (hourTemp < 12){
@@ -1813,7 +1894,7 @@ void HourHand3(const AnimationParam& param){
   }
 }
 //-------------------------------------------------------------------------------
- void HourHand4(const AnimationParam& param){
+void HourHand4(const AnimationParam& param){
   float progress = animation4(param.progress);
   float fade = (float)minCalc/59.0;
 
