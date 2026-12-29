@@ -1131,23 +1131,23 @@ void loop(){
     if(millis() > checkTime_now + checkPeriod){
       checkTime_now = millis();
       
-      CheckLocalTime();
-      CheckAlarm();
-      CheckAutoDim();
-      
-      if((timeinfo.tm_min % 5 == 0) && (timeinfo.tm_sec == 0)){
-        SyncWithServer();
-        DEBUG_PRINTLN("Time has been synced with server!");
-      }  
+      if(CheckLocalTime()){
+        CheckAlarm();
+        CheckAutoDim();
+        if((timeinfo.tm_min % 5 == 0) && (timeinfo.tm_sec == 0)){
+          SyncWithServer();
+        }
+      }
     }
   }
   else{
     if(millis() > checkTime_now + checkPeriod){
       checkTime_now = millis();
       
-      CheckLocalTime();
-      CheckAlarm();
-      CheckAutoDim();  
+      if(CheckLocalTime()){
+        CheckAlarm();
+        CheckAutoDim();
+      }
 
       if (reconnectCounter > RECONINTERVAL){
         reconnectCounter = 0;
@@ -1216,15 +1216,21 @@ void RestartDevice(){
     ESP.restart();
 }
 //-------------------------------------------------------------------------------
-void CheckLocalTime(){
-  if(!getLocalTime(&timeinfo)){
-    DEBUG_PRINTLN("Failed to obtain time...");
-    SyncWithServer();
-    return;
+bool CheckLocalTime(){
+  struct tm updatedTime = {};
+  // Leave SNTP running so its built-in retries can complete.
+  if(!getLocalTime(&updatedTime, 50)){
+    return false;
+  }
+  bool firstSync = timeinfo.tm_year == 0;
+  timeinfo = updatedTime;
+  if(firstSync){
+    Serial.printf("[Time] Synchronized %02d:%02d:%02d\n", updatedTime.tm_hour, updatedTime.tm_min, updatedTime.tm_sec);
   }
   #ifdef DEBUG
     Serial.println(&timeinfo, "%A, %B %d %Y %H:%M:%S");
   #endif
+  return true;
 }
 //-------------------------------------------------------------------------------
 /*  
@@ -1232,8 +1238,9 @@ void CheckLocalTime(){
  */
 //-------------------------------------------------------------------------------
 void SyncWithServer(void){
-  char ntpServer[NTPstring.length()+1];
-  NTPstring.toCharArray(ntpServer, NTPstring.length()+1);
+  // SNTP retains the server pointer after configTime returns.
+  static char ntpServer[256];
+  NTPstring.toCharArray(ntpServer, sizeof(ntpServer));
 
   long gmtOffset_sec = gmtOffset_hour * 3600; 
   long daylightOffset_sec = daylightOffset_hour * 3600; 
