@@ -340,19 +340,12 @@ void codeForLEDtask( void * parameter){
  */
 //-------------------------------------------------------------------------------
 void CheckAutoDim(void){
-
- if(dimOn)
-  {
-    if((hourDirectCalc > hourStartDim) || (hourDirectCalc < hourStopDim)){
-      dimBrightness = valueDim;
-    }
-    else{
-      dimBrightness = 255;
-    }
-  }
-  else{
-    dimBrightness = 255;
-  }
+  // Include the start hour, exclude the stop hour. Equal hours disable the window.
+  int hour = timeinfo.tm_hour;
+  bool inWindow = hourStartDim < hourStopDim
+    ? hour >= hourStartDim && hour < hourStopDim
+    : hourStartDim != hourStopDim && (hour >= hourStartDim || hour < hourStopDim);
+  dimBrightness = dimOn && inWindow ? valueDim : 255;
 }
 //-------------------------------------------------------------------------------
 /*  
@@ -1078,6 +1071,7 @@ void WebServer(void){
     DynamicJsonBuffer jsonBuffer;
     JsonObject &root = jsonBuffer.createObject();
     root["brightness"] = totalBrightness;
+    root["dimBrightness"] = dimBrightness;
     root["hourRed"] = hourHandColor.R;
     root["hourGreen"] = hourHandColor.G;
     root["hourBlue"] = hourHandColor.B;
@@ -1636,8 +1630,9 @@ void ClearArrays(void){
 //-------------------------------------------------------------------------------
 void BlendArrays(void){
   RgbColor color;
-  int blendBrightness = map(totalBrightness, 0, 255, 0, maxBrightness);
-  blendBrightness = map(blendBrightness, 0, 255, 0, dimBrightness);
+  int daytime = map(totalBrightness, 0, 255, 0, maxBrightness);
+  int dim = dimBrightness;
+  int blendBrightness = map(daytime, 0, 255, 0, dim);
   
   for (int i=0; i < (PixelCount); i++){
 
@@ -1658,6 +1653,21 @@ void BlendArrays(void){
     color = colorGamma.Correct(color);
 
     color = AdjustBrightness(color, blendBrightness);
+
+    if (!invert && dim < 255 && blendBrightness > 0 && i % 5 == 0){
+      // Only the marker layers contribute to the floor, never the moving hands.
+      RgbColor marker = AddColors(animationArray2[i], animationArray6[i]);
+      marker = AdjustBrightness(colorGamma.Correct(marker), daytime);
+      int peak = max(marker.R, max(marker.G, marker.B));
+      if (peak > 0){
+        // Preserve the marker hue and never exceed its daytime brightness.
+        const int markerFloor = 8;
+        int level = min(peak, markerFloor);
+        color.R = max(int(color.R), marker.R * level / peak);
+        color.G = max(int(color.G), marker.G * level / peak);
+        color.B = max(int(color.B), marker.B * level / peak);
+      }
+    }
 
     strip.SetPixelColor(i, color);
   }
@@ -1813,7 +1823,7 @@ void HourHand3(const AnimationParam& param){
   }
 }
 //-------------------------------------------------------------------------------
- void HourHand4(const AnimationParam& param){
+void HourHand4(const AnimationParam& param){
   float progress = animation4(param.progress);
   float fade = (float)minCalc/59.0;
 
